@@ -2,7 +2,7 @@
 
 [🇹🇭 ภาษาไทย (README_TH.md)](./README_TH.md) | [🇨🇳 简体中文 (README.md)](./README.md)
 
-基于 **Flask** 与 **Google Gemini 3.8 Flash** 构建的 LINE 智能翻译机器人。专为 **LINE 群聊 (Group Chat)** 与私聊场景深度优化，实现简体中文与泰语之间的自动语系识别与流畅双向翻译。
+基于 **Flask** 与 **Google Gemini 4 Hydrogen** 构建的 LINE 智能翻译机器人。专为 **LINE 群聊 (Group Chat)** 与私聊场景深度优化，实现简体中文与泰语之间的自动语系识别与流畅双向翻译。
 
 ---
 
@@ -42,7 +42,7 @@ flowchart TD
     I -- 否 (指令/纯英数/纯链接) --> J[静默忽略，不打扰群组]
     I -- 是 --> K[获取用户性别: 本地 SQLite 缓存 / Gemini 多模态初次推断]
 
-    K --> L["调用 Google Gemini API (gemini-3.8-flash)"]
+    K --> L["调用 Google Gemini API (gemini-4-hydrogen)"]
     L --> M["注入性别敬语 (男: ครับ/ผม, 女: ค่ะ/ดิฉัน, 中性: ทางเรา/ครับ)"]
     M --> N[获取高质量翻译结果]
     N --> O[添加国旗标识 🇹🇭 / 🇨🇳]
@@ -69,7 +69,7 @@ flowchart TD
 ### 2. AI 多模态自动分析（零配置兜底）
 当未设定过性别的用户首次在群聊发言时：
 1. 自动通过 LINE Messaging API 获取用户资料（昵称与头像图片 URL）；
-2. 调用 **Gemini 3.8 Flash** 多模态模型，结合名字文化背景与头像视觉进行性别推断（置信度要求 $\ge 75\%$）；若为风景/宠物/卡通/LOGO 或无法确定，则回退为通用中性；
+2. 调用 **Gemini 4 Hydrogen** 多模态模型，结合名字文化背景与头像视觉进行性别推断（置信度要求 $\ge 75\%$）；若为风景/宠物/卡通/LOGO 或无法确定，则回退为通用中性；
 3. 推断结果持久化写入本地 SQLite 数据库，**后续发言直接读取本地缓存（0.05ms），完全不影响翻译响应速度**。
 
 ### 3. 精准敬语对应规则
@@ -85,7 +85,7 @@ flowchart TD
 translate_bot/
 ├── config.py           # ⚙️ 全局配置与环境变量加载（含启动自检）
 ├── main.py             # 🚀 Webhook 服务器入口（Flask + LINE SDK v3 + 异步防重）
-├── translator.py       # 🧠 语言识别、多性别提示词注入与 Gemini 3.8 Flash 翻译引擎
+├── translator.py       # 🧠 语言识别、多性别提示词注入与 Gemini 4 Hydrogen 翻译引擎
 ├── user_manager.py     # 🚻 用户性别持久化存储（SQLite）与 Gemini 多模态推断
 ├── data/               # 💾 本地数据目录（user_profiles.db，已被 .gitignore 忽略）
 ├── tests/              # 🧪 自动化测试套件（test_gender_system.py）
@@ -105,7 +105,7 @@ translate_bot/
 | :--- | :--- |
 | **`main.py`** | 1. 启动 Flask HTTP 服务，监听 `/line/callback`。<br>2. 验证 LINE 消息签名 (`X-Line-Signature`) 并以线程池异步处理，防 499 超时。<br>3. 拦截性别指令（`我是男生`、`我是女生` 等）直接中泰双语回复。<br>4. 普通消息调用 `user_manager` 提取或推断性别后传给翻译引擎。 |
 | **`translator.py`** | 1. **语言判断**：通过正则表达式检测泰文字符 (`\u0e00-\u0e7f`) 与中文字符 (`\u4e00-\u9fa5`)。<br>2. **群聊降噪**：自动忽略以 `/`、`!`、`#` 开头的指令及网页链接，防止群聊刷屏。<br>3. **AI 翻译**：封装 `GeminiTranslator`，根据用户性别动态注入专用敬语规范，杜绝思考残留与斜杠双选。 |
-| **`user_manager.py`** | 1. 本地 SQLite (`data/user_profiles.db`) 用户档案存储，支持手动设置与重置。<br>2. 首次发言基于昵称和头像图片调用 Gemini 3.8 Flash 多模态自动分析性别并入库。 |
+| **`user_manager.py`** | 1. 本地 SQLite (`data/user_profiles.db`) 用户档案存储，支持手动设置与重置。<br>2. 首次发言基于昵称和头像图片调用 Gemini 4 Hydrogen 多模态自动分析性别并入库。 |
 | **`config.py`** | 1. 集中管理 LINE Token、Secret、Gemini API Key、模型名称及端口。<br>2. 提供 `validate_config()` 函数在启动时校验必要参数。 |
 
 ---
@@ -130,8 +130,8 @@ chmod 600 .env
 | `LINE_CHANNEL_ACCESS_TOKEN` | 是 | LINE Messaging API 的访问令牌 | LINE Developers Console → Messaging API |
 | `LINE_CHANNEL_SECRET` | 是 | 验证 LINE Webhook 签名 | LINE Developers Console → Basic settings |
 | `GEMINI_API_KEY` | 是 | 调用 Google Gemini 翻译 | Google AI Studio |
-| `GEMINI_MODEL` | 否 | 主要翻译模型；默认 `gemini-3.8-flash` | 修改 `.env` 中的模型名称 |
-| `GEMINI_FALLBACK_MODEL` | 否 | 主模型失败时使用的备用模型；默认 `gemini-3.1-flash-lite` | 修改 `.env` 中的模型名称 |
+| `GEMINI_MODEL` | 否 | 主要翻译模型；默认 `gemini-4-hydrogen` | 修改 `.env` 中的模型名称 |
+| `GEMINI_FALLBACK_MODEL` | 否 | 主模型失败时使用的备用模型；默认 `gemini-flash-lite-latest` | 修改 `.env` 中的模型名称 |
 | `SERVER_HOST` | 否 | 服务监听地址；默认 `0.0.0.0` | 通常保持默认值 |
 | `SERVER_PORT` | 否 | 服务端口；默认 `8000` | 端口被占用时修改为其他数字 |
 

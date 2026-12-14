@@ -217,7 +217,7 @@ def handle_message(event):
         if set_by != 'default':
             user_gender = gender
         else:
-            # 首次发言：获取用户昵称与头像，调用 Gemini 3.8 Flash 多模态自动推断性别
+            # 首次发言：获取用户昵称与头像，调用 Gemini 4 Hydrogen 多模态自动推断性别
             try:
                 with ApiClient(configuration) as api_client:
                     line_bot_api = MessagingApi(api_client)

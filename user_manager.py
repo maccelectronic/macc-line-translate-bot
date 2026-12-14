@@ -158,7 +158,8 @@ Instructions:
             contents=contents,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                temperature=0.0
+                temperature=0.0,
+                thinking_config=types.ThinkingConfig(thinking_budget=0)
             )
         )
         if response.text:
