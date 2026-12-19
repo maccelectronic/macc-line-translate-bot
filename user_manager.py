@@ -20,11 +20,12 @@ _lock = threading.Lock()
 
 
 def get_db_connection() -> sqlite3.Connection:
-    """获取 SQLite 数据库连接并自动建表"""
+    """获取 SQLite 数据库连接并自动建表（启用 WAL 提升并发读写速度）"""
     os.makedirs(DB_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     with conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 user_id TEXT PRIMARY KEY,
@@ -38,25 +39,44 @@ def get_db_connection() -> sqlite3.Connection:
     return conn
 
 
-# 全局数据库连接单例
+# 全局数据库连接单例与内存缓存
 _db_conn = get_db_connection()
+_gender_cache: dict[str, Tuple[str, str]] = {}
+_default_client: Optional[genai.Client] = None
+
+
+def _load_cache_from_db() -> None:
+    with _lock:
+        cursor = _db_conn.cursor()
+        cursor.execute("SELECT user_id, gender, set_by FROM users")
+        for row in cursor.fetchall():
+            _gender_cache[row["user_id"]] = (row["gender"], row["set_by"])
+
+
+_load_cache_from_db()
 
 
 def get_user_gender(user_id: str) -> Tuple[str, str]:
     """
-    查询用户性别记录
+    查询用户性别记录（优先读取内存缓存）
     :param user_id: LINE 用户 ID
     :return: (gender, set_by) 例如 ('male', 'manual'), ('female', 'ai'), ('neutral', 'default')
     """
     if not user_id:
         return 'neutral', 'default'
 
+    cached = _gender_cache.get(user_id)
+    if cached is not None:
+        return cached
+
     with _lock:
         cursor = _db_conn.cursor()
         cursor.execute("SELECT gender, set_by FROM users WHERE user_id = ?", (user_id,))
         row = cursor.fetchone()
         if row:
-            return row["gender"], row["set_by"]
+            result = (row["gender"], row["set_by"])
+            _gender_cache[user_id] = result
+            return result
         return 'neutral', 'default'
 
 
@@ -82,6 +102,7 @@ def set_user_gender_manual(user_id: str, gender: str, display_name: Optional[str
                 updated_at = CURRENT_TIMESTAMP;
         """, (user_id, display_name, gender))
         _db_conn.commit()
+        _gender_cache[user_id] = (gender, 'manual')
 
 
 def reset_user_gender(user_id: str) -> None:
@@ -92,6 +113,7 @@ def reset_user_gender(user_id: str) -> None:
         cursor = _db_conn.cursor()
         cursor.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
         _db_conn.commit()
+        _gender_cache.pop(user_id, None)
 
 
 def infer_and_save_gender(
@@ -120,9 +142,12 @@ def infer_and_save_gender(
     if not display_name and not picture_url:
         return 'neutral'
 
-    # 3. 构建 Gemini 多模态推断请求
+    # 3. 构建或复用 Gemini 多模态推断客户端
+    global _default_client
     if client is None:
-        client = genai.Client(api_key=config.GEMINI_API_KEY)
+        if _default_client is None:
+            _default_client = genai.Client(api_key=config.GEMINI_API_KEY)
+        client = _default_client
 
     prompt = f"""You are a cultural and demographic AI assistant.
 Analyze the following LINE user's profile details to determine whether the person is likely male or female.
@@ -143,7 +168,7 @@ Instructions:
     # 尝试下载头像作为图像输入
     if picture_url:
         try:
-            resp = requests.get(picture_url, timeout=3)
+            resp = requests.get(picture_url, timeout=2)
             if resp.status_code == 200 and resp.content:
                 mime_type = resp.headers.get("Content-Type", "image/jpeg").split(";")[0]
                 contents.append(types.Part.from_bytes(data=resp.content, mime_type=mime_type))
@@ -171,7 +196,7 @@ Instructions:
             if gender in ('male', 'female') and confidence >= 0.75:
                 final_gender = gender
 
-            # 写入本地数据库，后续该用户发言可秒查
+            # 写入本地数据库与内存缓存，后续该用户发言可微秒级查询
             with _lock:
                 cursor = _db_conn.cursor()
                 cursor.execute("""
@@ -186,6 +211,8 @@ Instructions:
                     WHERE users.set_by != 'manual';
                 """, (user_id, display_name, picture_url, final_gender))
                 _db_conn.commit()
+                if _gender_cache.get(user_id, (None, None))[1] != 'manual':
+                    _gender_cache[user_id] = (final_gender, 'ai')
 
             print(f"[AI 性别推断] 用户: {display_name} -> {final_gender} (置信度: {confidence:.2f})")
             return final_gender
